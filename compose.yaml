@@ -1,0 +1,70 @@
+x-app: &app
+  image: visits-billing:local
+  build: .
+  environment:
+    DATABASE_URL: postgresql+asyncpg://visits:visits@postgres:5432/visits
+    RABBITMQ_URL: amqp://visits:visits@rabbitmq:5672/
+
+services:
+  postgres:
+    image: postgres:18.6
+    environment:
+      POSTGRES_USER: visits
+      POSTGRES_PASSWORD: visits
+      POSTGRES_DB: visits
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, visits, -d, visits]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:4.2.9
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: visits
+      RABBITMQ_DEFAULT_PASS: visits
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    ports:
+      - "127.0.0.1:${RABBITMQ_PORT:-5672}:5672"
+
+  migrate:
+    <<: *app
+    command: [alembic, upgrade, head]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json', timeout=1).close()
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  worker:
+    <<: *app
+    command: [python, -m, app.worker]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
